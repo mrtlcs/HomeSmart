@@ -4,6 +4,10 @@ import type { HomeAssistant } from "./types/home-assistant";
 /** What the child lock knows at the moment of a call: whether it is on and which devices it covers. */
 export interface ChildLockState { locked: boolean; ids: Set<string> }
 
+// A successful HA service can resolve to undefined too. Keep blocked calls distinguishable
+// without rejecting promises for Classic callers that only need the lock notification.
+export const CHILD_LOCK_BLOCKED = Symbol("child-lock-blocked");
+
 const targets = (value: unknown): string[] => (typeof value === "string" ? [value] : Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
 /**
@@ -26,7 +30,7 @@ export function guardHass(hass: HomeAssistant, lock: { current: ChildLockState }
       const freeData = inData.filter((id) => !ids.has(id));
       const freeTarget = inTarget.filter((id) => !ids.has(id));
       childLockNote("blocked");
-      if (freeData.length + freeTarget.length === 0) return Promise.resolve(undefined);
+      if (freeData.length + freeTarget.length === 0) return Promise.resolve(CHILD_LOCK_BLOCKED);
       const nextData = inData.length > 0 ? { ...data, entity_id: freeData } : data;
       const nextRest = inTarget.length > 0 ? [{ ...target, entity_id: freeTarget }, ...rest.slice(1)] : rest;
       return call(domain, service, nextData, ...nextRest);

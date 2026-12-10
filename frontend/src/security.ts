@@ -55,7 +55,18 @@ export function isSecurityAlert(state?: HassEntity, entity?: DiscoveredEntity): 
   if (!state) return false;
   if (state.entity_id.startsWith("lock.")) return ["unlocked", "open", "jammed"].includes(state.state);
   if (state.state !== "on") return false;
-  return ALERT_CLASSES.has(String(state.attributes.device_class)) || Boolean(entity?.security_item && !isSecurityKind(entity, state));
+  return ALERT_CLASSES.has(String(state.attributes.device_class ?? entity?.device_class ?? "")) || Boolean(entity?.security_item && !isSecurityKind(entity, state));
+}
+
+/** Coverage is independent of active alerts: one window can be open while another is offline. */
+export function securityOverview(entities: DiscoveredEntity[], states: Record<string, HassEntity>) {
+  const monitored = entities.filter((item) => isSecurityEntity(item, states[item.entity_id]));
+  const alerts = monitored.filter((item) => isSecurityAlert(states[item.entity_id], item));
+  const incomplete = monitored.some((item) => {
+    const state = states[item.entity_id]?.state;
+    return !state || state === "unavailable" || state === "unknown";
+  });
+  return { alerts, incomplete };
 }
 
 export function availableSections(entities: DiscoveredEntity[]) {

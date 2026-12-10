@@ -637,6 +637,7 @@ export function App({ hass: haHass, version, availableWidth }: { hass: HomeAssis
   if (profile !== "classic" && !legacyPage) {
     return withPlan(<AdaptiveDashboard
       {...screenProps}
+      childLockActive={childOn}
       connection={connection}
       syncedAt={syncedAt}
       presenceDetected={wakeState === "on"}
