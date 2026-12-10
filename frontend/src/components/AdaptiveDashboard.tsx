@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { commandResult, nextConfirmation, type Confirmation } from "../adaptiveActions";
+import { childLockNote } from "../devicePrefs";
 import { nextDirectionalItem } from "../dashboardNavigation";
 import { hourOptions } from "../clock";
 import { isQuietHour, type AdaptiveProfile, type DashboardTab, type ScreenOptions } from "../screenProfiles";
 import { hvacLabel, safeIntlLocale } from "../i18n";
-import { isSecurityAlert, isSecurityEntity } from "../security";
+import { securityOverview } from "../security";
 import type { ScreenProps } from "../screens/types";
 import type { DiscoveredEntity } from "../types/discovery";
 import { HDIcon, type IconName } from "./HDIcon";
@@ -13,10 +15,15 @@ const ICONS: Record<DashboardTab, IconName> = { home: "home", rooms: "grid", fav
 const CONTROLS = new Set(["light", "switch", "climate", "scene", "media_player"]);
 const HISTORY_KEY = "homeSmartDashboard";
 type Route = { tab: DashboardTab; room?: string; detail?: string };
-type Operation = { id: string; status: "pending" | "accepted" | "failed" };
+const OPERATION_LABELS = {
+  pending: "adaptiveSending", accepted: "adaptiveAccepted", failed: "adaptiveFailed",
+  blocked: "adaptiveBlocked", unverified: "adaptiveUnverified",
+} as const;
+type Operation = keyof typeof OPERATION_LABELS;
 const unavailable = (state?: string, domain?: string) => !state || state === "unavailable" || (state === "unknown" && domain !== "scene");
 
 interface AdaptiveProps extends ScreenProps {
+  childLockActive: boolean;
   profile: AdaptiveProfile;
   options: ScreenOptions;
   connection: "online" | "offline" | "reconnecting";
@@ -27,12 +34,13 @@ interface AdaptiveProps extends ScreenProps {
   onLegacyPage: (page: string) => void;
 }
 
-export function AdaptiveDashboard({ profile, options, data, config, hass, connection, syncedAt, presenceDetected, onReconnect, onSettings, onClassic, onLegacyPage, onConfig, t }: AdaptiveProps) {
+export function AdaptiveDashboard({ profile, options, data, config, hass, childLockActive, connection, syncedAt, presenceDetected, onReconnect, onSettings, onClassic, onLegacyPage, onConfig, t }: AdaptiveProps) {
   const allowedTabs = options.tabs;
   const initial = allowedTabs.includes(options.start) ? options.start : "home";
   const [route, setRoute] = useState<Route>({ tab: initial });
   const [query, setQuery] = useState("");
-  const [operation, setOperation] = useState<Operation>();
+  const [operations, setOperations] = useState<Record<string, Operation>>({});
+  const [confirmation, setConfirmation] = useState<Confirmation>();
   const pending = useRef(new Set<string>());
   const [asleep, setAsleep] = useState(false);
   const [now, setNow] = useState(() => new Date());
@@ -86,10 +94,29 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
   const rooms = useMemo(() => new Map(data.rooms.map((room) => [room.id, room])), [data.rooms]);
   const entities = useMemo(() => [...new Map(data.rooms.flatMap((room) => room.entities.map((item) => [item.entity_id, item]))).values()].filter((entity) => !entity.hidden), [data.rooms]);
   const favorites = entities.filter((item) => config.favorites.includes(item.entity_id));
-  const alerts = entities.filter((item) => isSecurityEntity(item, hass.states[item.entity_id]) && isSecurityAlert(hass.states[item.entity_id], item));
+  const { alerts, incomplete } = securityOverview(entities, hass.states);
   const offline = entities.filter((item) => unavailable(hass.states[item.entity_id]?.state, item.domain));
   const quick = [...favorites, ...entities.filter((item) => ["light", "climate"].includes(item.domain) && !config.favorites.includes(item.entity_id))].filter((item) => CONTROLS.has(item.domain)).slice(0, tv ? 6 : 12);
   const detail = entities.find((item) => item.entity_id === route.detail);
+  const confirming = confirmation && entities.find((item) => item.entity_id === confirmation.id);
+  const confirmingState = confirming && hass.states[confirming.entity_id]?.state;
+
+  useEffect(() => {
+    setConfirmation(undefined);
+  }, [route, profile, connection, childLockActive, asleep, query]);
+
+  useEffect(() => {
+    if (!confirmation) return;
+    if (!confirming?.confirm || unavailable(confirmingState, confirming.domain)) {
+      setConfirmation(undefined);
+      return;
+    }
+    const clear = () => setConfirmation(undefined);
+    const timer = window.setTimeout(clear, Math.max(0, confirmation.expiresAt - Date.now()));
+    window.addEventListener("blur", clear);
+    return () => { window.clearTimeout(timer); window.removeEventListener("blur", clear); };
+  }, [confirmation, confirming, confirmingState]);
+
   const wake = () => { idleSince.current = Date.now(); if (asleep) setAsleep(false); };
   const tabName = (tab: DashboardTab) => tab === "rooms" ? t("roomsPage") : tab === "alerts" ? t("alerts") : tab === "more" ? t("adaptiveMore") : t(tab);
 
@@ -108,6 +135,10 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
 
   const handleKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     wake();
+    if (event.repeat && event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Escape" || (tv && ["Backspace", "BrowserBack", "GoBack"].includes(event.key) && !(event.target instanceof HTMLInputElement))) {
       if (!asleep && (route.detail || route.room || route.tab !== initial)) { event.preventDefault(); event.stopPropagation(); close(); }
       return;
@@ -134,18 +165,44 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
   const act = async (entity: DiscoveredEntity, domain: string, service: string, payload?: Record<string, unknown>) => {
     const id = entity.entity_id;
     if (connection !== "online" || pending.current.has(id) || unavailable(hass.states[id]?.state, entity.domain)) return;
+    if (childLockActive && entity.child_lock) {
+      setConfirmation(undefined);
+      childLockNote("blocked");
+      setOperations((prev) => ({ ...prev, [id]: "blocked" }));
+      return;
+    }
+    const next = nextConfirmation(confirmation, entity, service, payload, Date.now());
+    setConfirmation(next);
+    if (next) {
+      setOperations((prev) => {
+        if (!prev[id]) return prev;
+        const updated = { ...prev };
+        delete updated[id];
+        return updated;
+      });
+      return;
+    }
     pending.current.add(id);
-    setOperation({ id, status: "pending" });
+    setOperations((prev) => ({ ...prev, [id]: "pending" }));
     let timeout: number | undefined;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        timeout = window.setTimeout(() => reject(new Error("Service confirmation timed out")), 8000);
+      const deadline = new Promise<"unverified">((resolve) => {
+        timeout = window.setTimeout(() => resolve("unverified"), 8000);
       });
-      await Promise.race([deadline, hass.callService(domain, service, { entity_id: id, ...payload })]);
-      setOperation((prev) => prev?.id === id ? { id, status: "accepted" } : prev);
+      const request = hass.callService(domain, service, { entity_id: id, ...payload }).then(commandResult);
+      const status = await Promise.race([deadline, request]);
+      setOperations((prev) => ({ ...prev, [id]: status }));
     } catch {
-      setOperation((prev) => prev?.id === id ? { id, status: "failed" } : prev);
+      setOperations((prev) => ({ ...prev, [id]: "failed" }));
     } finally { window.clearTimeout(timeout); pending.current.delete(id); }
+  };
+
+  const feedback = (id: string) => {
+    if (confirmation?.id === id) return <span role="status">{t(confirmation.label)}</span>;
+    const status = operations[id];
+    if (!status) return null;
+    const error = status === "failed" || status === "blocked" || status === "unverified";
+    return <span role={error ? "alert" : "status"}>{t(OPERATION_LABELS[status])}</span>;
   };
 
   const status = (entity: DiscoveredEntity) => {
@@ -163,7 +220,7 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
   const control = (entity: DiscoveredEntity, expanded = false) => {
     const id = entity.entity_id;
     const state = hass.states[id];
-    const disabled = connection !== "online" || unavailable(state?.state, entity.domain) || (operation?.id === id && operation.status === "pending");
+    const disabled = connection !== "online" || unavailable(state?.state, entity.domain) || operations[id] === "pending";
     if (entity.domain === "light" || entity.domain === "switch") return <button disabled={disabled} onClick={() => void act(entity, entity.domain, state.state === "on" ? "turn_off" : "turn_on")} type="button">{state?.state === "on" ? t("turnOff") : t("turnOn")}</button>;
     if (entity.domain === "scene") return <button disabled={disabled} onClick={() => void act(entity, "scene", "turn_on")} type="button">{t("activate")}</button>;
     if (entity.domain === "media_player") return <button disabled={disabled} onClick={() => void act(entity, "media_player", state.state === "playing" ? "media_pause" : "media_play")} type="button">{state?.state === "playing" ? t("adaptivePause") : t("adaptivePlay")}</button>;
@@ -202,7 +259,7 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
       <b>{item.name}</b><span>{status(item)}</span>
     </button>
     {control(item)}
-    {operation?.id === item.entity_id && <span role={operation.status === "failed" ? "alert" : "status"}>{t(operation.status === "pending" ? "adaptiveSending" : operation.status === "accepted" ? "adaptiveAccepted" : "adaptiveFailed")}</span>}
+    {feedback(item.entity_id)}
   </article>)}</div>;
 
   const search = query.trim().toLocaleLowerCase();
@@ -229,7 +286,9 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
           : <div className="hs-adaptive-grid">{data.rooms.map((room) => <button className="hs-adaptive-card" key={room.id} onClick={() => go({ tab: "rooms", room: room.id })} type="button">{room.name}</button>)}</div>)}
         {route.tab === "favorites" && (favorites.length ? cards(favorites.filter((item) => !tv || CONTROLS.has(item.domain))) : <p>{t("noVisibleEntities")}</p>)}
         {route.tab === "alerts" && <>
-          {alerts.length ? cards(alerts) : <p>{t("allSecure")}</p>}
+          {incomplete && <p role="status">{t("adaptiveSecurityIncomplete")}</p>}
+          {alerts.length > 0 && cards(alerts)}
+          {!alerts.length && !incomplete && connection === "online" && <p>{t("adaptiveNoAlerts")}</p>}
           <h2>{t("unavailable")}</h2>{offline.length ? cards(offline) : <p>0</p>}
         </>}
         {route.tab === "more" && <>
@@ -258,7 +317,7 @@ export function AdaptiveDashboard({ profile, options, data, config, hass, connec
             ...current,
             favorites: current.favorites.includes(detail.entity_id) ? current.favorites.filter((id) => id !== detail.entity_id) : [...current.favorites, detail.entity_id],
           }))} type="button"><HDIcon name="star" size={20} />{t("favorites")}</button>}
-          {operation?.id === detail.entity_id && <p role="status">{t(operation.status === "pending" ? "adaptiveSending" : operation.status === "accepted" ? "adaptiveAccepted" : "adaptiveFailed")}</p>}
+          {feedback(detail.entity_id)}
         </div>
       </div>}
     </>}

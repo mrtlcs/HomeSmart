@@ -16,6 +16,10 @@ const { nextDirectionalItem } = await server.ssrLoadModule("/src/dashboardNaviga
 const { captureLayout, layoutChanged } = await server.ssrLoadModule("/src/layoutHistory.ts");
 
 
+const { nextConfirmation, commandResult } = await server.ssrLoadModule("/src/adaptiveActions.ts");
+const { guardHass } = await server.ssrLoadModule("/src/childLock.ts");
+const { securityOverview } = await server.ssrLoadModule("/src/security.ts");
+
 const flat = { mode: "flat", flat_rate: 0.16, currency: "$", fixed_monthly_fee: 10, include_vat: false };
 const tiered = { ...flat, mode: "tiered", fixed_monthly_fee: 0, tiers: [{ max: 100, rate: 1 }, { max: null, rate: 2 }] };
 
@@ -108,4 +112,60 @@ test("layout snapshots preserve tabs and navigation without restoring unrelated 
   assert.equal(layoutChanged(original, { ...original, accent_color: "#000" }), false);
   assert.equal(layoutChanged(original, { ...original, pages: [] }), true);
   assert.deepEqual(Object.keys(captureLayout(original)).sort(), ["layouts", "navigation", "pages"]);
+});
+
+test("only the same protected action requested again within three seconds is confirmed", () => {
+  const lamp = { entity_id: "light.desk", domain: "light", confirm: true };
+  const ask = (previous, entity = lamp, service = "turn_on", time = 1000) =>
+    nextConfirmation(previous, entity, service, undefined, time);
+  const first = ask(undefined);
+  assert.equal(first.label, "confirmTurnOn");
+  assert.equal(ask(first, lamp, "turn_on", 3999), undefined);
+  assert.equal(ask(first, lamp, "turn_on", 4000).expiresAt, 7000);
+  assert.equal(ask(first, lamp, "turn_off").label, "confirmTurnOff");
+  assert.equal(ask(first, { ...lamp, entity_id: "light.hall" }).id, "light.hall");
+  assert.equal(ask(undefined, { ...lamp, confirm: false }), undefined);
+  const climate = { entity_id: "climate.room", domain: "climate", confirm: true };
+  const warmer = nextConfirmation(undefined, climate, "set_temperature", { temperature: 25 }, 1000);
+  assert.ok(nextConfirmation(warmer, climate, "set_temperature", { temperature: 23 }, 1100));
+  assert.equal(nextConfirmation(warmer, climate, "set_temperature", { temperature: 25 }, 1100), undefined);
+});
+
+test("a blocked single-device call is distinct from an accepted call without a response body", async (t) => {
+  const calls = [];
+  const events = new EventTarget();
+  const notices = [];
+  events.addEventListener("homesmart-child-note", (event) => notices.push(event.detail));
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: events });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+  });
+  const lock = { current: { locked: true, ids: new Set(["light.desk"]) } };
+  const guarded = guardHass({ callService: async (...args) => { calls.push(args); } }, lock);
+  const run = (id) => guarded.callService("light", "turn_on", { entity_id: id }).then(commandResult);
+  assert.equal(await run("light.desk"), "blocked");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(notices, ["blocked"]);
+  assert.equal(await run(["light.desk", "light.hall"]), "accepted");
+  assert.deepEqual(calls[0][2].entity_id, ["light.hall"]);
+  lock.current.locked = false;
+  assert.equal(await run("light.desk"), "accepted");
+  assert.equal(calls.length, 2);
+});
+
+test("an offline, unknown or missing security sensor never counts as checked", () => {
+  const windowSensor = { entity_id: "binary_sensor.window", domain: "binary_sensor", device_class: "window" };
+  const door = { ...windowSensor, entity_id: "binary_sensor.door", device_class: "door" };
+  const light = { entity_id: "light.desk", domain: "light" };
+  const state = (item, value) => ({ entity_id: item.entity_id, state: value, attributes: {} });
+  for (const missing of [undefined, "unknown", "unavailable"]) {
+    const states = { [door.entity_id]: state(door, "on") };
+    if (missing) states[windowSensor.entity_id] = state(windowSensor, missing);
+    assert.deepEqual(securityOverview([door, windowSensor], states), { alerts: [door], incomplete: true });
+    assert.deepEqual(securityOverview([windowSensor], states), { alerts: [], incomplete: true });
+  }
+  assert.deepEqual(securityOverview([door, light], { [door.entity_id]: state(door, "off") }),
+    { alerts: [], incomplete: false });
 });
