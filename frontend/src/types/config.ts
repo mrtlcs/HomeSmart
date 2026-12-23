@@ -98,6 +98,57 @@ export interface ScreenLayout {
   folders?: Record<string, HOMESMARTFolder>;
   /** Vehicle cards placed in the order (Pro), by key ("vehicle:<id>"). */
   vehicles?: Record<string, HOMESMARTVehicle>;
+  /** Intercom / Broadcast cards placed in the order, by key ("intercom:<id>"). */
+  intercoms?: Record<string, HomeSmartIntercomCard>;
+  /** Safety & Leave-Home checklist cards placed in the order, by key ("checklist:<id>"). */
+  checklists?: Record<string, HomeSmartChecklistCard>;
+}
+
+export interface HomeSmartIntercomPreset {
+  id: string;
+  label: string;
+  text: string;
+  icon?: string;
+}
+
+export interface HomeSmartIntercomCard {
+  title: string;
+  /** Media players or Assist satellites available as speaker/TV chips on this card. */
+  targets: string[];
+  /** Speaker/TV targets selected by default. */
+  default_targets?: string[];
+  /** Home Assistant notify.* services (phones, TVs, etc.) for Home <-> Away communication. */
+  notify_targets?: string[];
+  /** Notify services selected by default. */
+  default_notify_targets?: string[];
+  /** Selected TTS engine: "auto", "tts.<entity>", "service:tts.<svc>", or "service:chime_tts.say". */
+  tts_target?: string;
+  /** Optional TTS language override (e.g. "vi", "en-US"). */
+  language?: string;
+  /** Optional temporary announcement volume (0.05 to 1.0). */
+  volume?: number;
+  /** Restore speaker volume after reading the announcement. */
+  restore_volume?: boolean;
+  /** Optional chime sound identifier when using Chime TTS. */
+  chime?: string;
+  /** Quick one-tap announcement phrases. */
+  presets?: HomeSmartIntercomPreset[];
+}
+
+export type ChecklistCategory = "doors" | "locks" | "lights" | "climate" | "switches" | "alarm";
+
+export interface HomeSmartChecklistCard {
+  title: string;
+  mode?: "leave" | "sleep" | "custom";
+  categories?: ChecklistCategory[];
+  /** Optional specific switches/fans to watch (e.g. iron, stove, water heater). */
+  tracked_switches?: string[];
+  /** Entity IDs excluded from warnings and from the "Secure all" action. */
+  excluded?: string[];
+  /** Optional scene.* or script.* to trigger alongside securing devices. */
+  action_scene?: string;
+  /** Require double-tap confirmation on the master action button (true by default). */
+  confirm_action?: boolean;
 }
 
 /** What a vehicle card reads, each found on its own on the car's (or charger's) device unless chosen. */
@@ -317,6 +368,8 @@ export interface HomeSmartConfig {
     recent?: boolean;
     /** Smart local home insight & anomaly card. */
     insights?: boolean;
+    /** Room-by-room presence & occupancy overview card. */
+    presence?: boolean;
   };
   /** The "recently added" sensors of that card (Plex Recently Added, Jellyfin, Sonarr, Radarr...). */
   recent_media?: string[];

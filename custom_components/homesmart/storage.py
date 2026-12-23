@@ -528,11 +528,136 @@ def _normalize_layout(layout: dict[str, Any], folders: bool = True) -> dict[str,
     vehicles = _normalize_vehicles(layout.get("vehicles"))
     if vehicles:
         clean["vehicles"] = vehicles
+    intercoms = _normalize_intercoms(layout.get("intercoms"))
+    if intercoms:
+        clean["intercoms"] = intercoms
+    checklists = _normalize_checklists(layout.get("checklists"))
+    if checklists:
+        clean["checklists"] = checklists
     if folders:
         folder_cards = _normalize_folders(layout.get("folders"))
         if folder_cards:
             clean["folders"] = folder_cards
     return clean
+
+
+_CHECKLIST_MODES = ("leave", "sleep", "custom")
+_CHECKLIST_CATEGORIES = ("doors", "locks", "lights", "climate", "switches", "alarm")
+_SERVICE_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+def _normalize_intercoms(value: Any) -> dict[str, dict[str, Any]]:
+    """Intercom / Broadcast cards by key ("intercom:<id>")."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for key, item in list(value.items())[:_MAX_SECTIONS]:
+        if not isinstance(key, str) or not key.startswith("intercom:") or len(key) > _MAX_KEY_LENGTH or not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        targets = [
+            e for e in _unique_strings(item.get("targets"))
+            if len(e) <= _MAX_KEY_LENGTH and _BADGE_ENTITY.match(e) and e.split(".")[0] in ("media_player", "assist_satellite")
+        ][:30]
+        default_targets = [
+            e for e in _unique_strings(item.get("default_targets"))
+            if len(e) <= _MAX_KEY_LENGTH and _BADGE_ENTITY.match(e)
+        ][:30]
+        notify_targets = [
+            s for s in _unique_strings(item.get("notify_targets"))
+            if len(s) <= _MAX_KEY_LENGTH and _SERVICE_ID.match(s) and s.startswith("notify.")
+        ][:20]
+        default_notify = [
+            s for s in _unique_strings(item.get("default_notify_targets"))
+            if len(s) <= _MAX_KEY_LENGTH and _SERVICE_ID.match(s) and s.startswith("notify.")
+        ][:20]
+        clean: dict[str, Any] = {
+            "title": title.strip()[:60] if isinstance(title, str) else "",
+            "targets": targets,
+        }
+        if default_targets:
+            clean["default_targets"] = default_targets
+        if notify_targets:
+            clean["notify_targets"] = notify_targets
+        if default_notify:
+            clean["default_notify_targets"] = default_notify
+        tts_target = item.get("tts_target")
+        if isinstance(tts_target, str) and tts_target.strip() and len(tts_target.strip()) <= 120:
+            clean["tts_target"] = tts_target.strip()
+        language = item.get("language")
+        if isinstance(language, str) and language.strip() and len(language.strip()) <= 24:
+            clean["language"] = language.strip()
+        volume = item.get("volume")
+        if isinstance(volume, (int, float)) and not isinstance(volume, bool) and 0.05 <= float(volume) <= 1.0:
+            clean["volume"] = round(float(volume), 2)
+        if isinstance(item.get("restore_volume"), bool):
+            clean["restore_volume"] = item["restore_volume"]
+        chime = item.get("chime")
+        if isinstance(chime, str) and chime.strip() and len(chime.strip()) <= 80:
+            clean["chime"] = chime.strip()
+        raw_presets = item.get("presets")
+        if isinstance(raw_presets, list):
+            presets: list[dict[str, str]] = []
+            seen_pids: set[str] = set()
+            for p in raw_presets[:16]:
+                if not isinstance(p, dict):
+                    continue
+                pid = p.get("id")
+                label = p.get("label")
+                text = p.get("text")
+                if not isinstance(pid, str) or not pid or pid in seen_pids or not isinstance(text, str) or not text.strip():
+                    continue
+                seen_pids.add(pid[:40])
+                entry: dict[str, str] = {
+                    "id": pid[:40],
+                    "label": (label.strip()[:40] if isinstance(label, str) and label.strip() else text.strip()[:40]),
+                    "text": text.strip()[:240],
+                }
+                icon = p.get("icon")
+                if isinstance(icon, str) and icon.strip() and len(icon.strip()) <= 32:
+                    entry["icon"] = icon.strip()
+                presets.append(entry)
+            if presets:
+                clean["presets"] = presets
+        result[key] = clean
+    return result
+
+
+def _normalize_checklists(value: Any) -> dict[str, dict[str, Any]]:
+    """Safety & Leave-Home checklist cards by key ("checklist:<id>")."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for key, item in list(value.items())[:_MAX_SECTIONS]:
+        if not isinstance(key, str) or not key.startswith("checklist:") or len(key) > _MAX_KEY_LENGTH or not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        mode = item.get("mode") if item.get("mode") in _CHECKLIST_MODES else "leave"
+        categories = [c for c in _unique_strings(item.get("categories")) if c in _CHECKLIST_CATEGORIES]
+        clean: dict[str, Any] = {
+            "title": title.strip()[:60] if isinstance(title, str) else "",
+            "mode": mode,
+            "categories": categories or ["doors", "locks", "lights", "climate"],
+        }
+        tracked = [
+            e for e in _unique_strings(item.get("tracked_switches"))
+            if len(e) <= _MAX_KEY_LENGTH and _BADGE_ENTITY.match(e) and e.split(".")[0] in ("switch", "input_boolean", "fan")
+        ][:30]
+        if tracked:
+            clean["tracked_switches"] = tracked
+        excluded = [
+            e for e in _unique_strings(item.get("excluded"))
+            if len(e) <= _MAX_KEY_LENGTH and _BADGE_ENTITY.match(e)
+        ][:60]
+        if excluded:
+            clean["excluded"] = excluded
+        action_scene = item.get("action_scene")
+        if isinstance(action_scene, str) and _BADGE_ENTITY.match(action_scene) and action_scene.split(".")[0] in ("scene", "script"):
+            clean["action_scene"] = action_scene
+        if isinstance(item.get("confirm_action"), bool):
+            clean["confirm_action"] = item["confirm_action"]
+        result[key] = clean
+    return result
 
 
 _VEHICLE_SLOTS = ("battery", "fuel", "range", "charging", "plug", "power", "time", "location", "lock", "climate", "charge_switch", "odometer")
@@ -1017,7 +1142,7 @@ def normalize_config(value: Any) -> homesmartConfig:
 
     widgets = value.get("widgets")
     if isinstance(widgets, dict):
-        for key in ("weather", "sun", "energy", "bins", "plan", "recent", "insights"):
+        for key in ("weather", "sun", "energy", "bins", "plan", "recent", "insights", "presence"):
             if isinstance(widgets.get(key), bool):
                 config["widgets"][key] = widgets[key]
 

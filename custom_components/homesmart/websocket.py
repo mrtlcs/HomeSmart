@@ -4,6 +4,7 @@ import base64
 import binascii
 import re
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 
 from .const import DOMAIN, VERSION
 from .discovery import discover_home
@@ -34,6 +35,9 @@ from .frontend import PLANS_DIR, PLANS_URL
 from .storage import ConfigConflict, async_load_config, async_save_config
 
 _COMMANDS_REGISTERED = "commands_registered"
+SIGNAL_INTERCOM = f"{DOMAIN}_intercom_updated"
+_INTERCOM_LOG = "intercom_messages"
+_MAX_INTERCOM_LOG = 20
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/rooms"})
@@ -290,6 +294,20 @@ async def websocket_floorplan_upload(
 GITHUB_RELEASES_URL = "https://api.github.com/repos/mrtlcs/HomeSmart/releases"
 FALLBACK_RELEASES = [
     {
+        "tag_name": "v2.3.0",
+        "name": "v2.3.0 - Family Intercom, Safety Checklist & Room Presence",
+        "published_at": "2026-12-23T02:30:00Z",
+        "body": "Dynamic multi-speaker & TV Intercom with Home <-> Away push messaging and shared real-time chat log, Safety & Leave-Home Guard checklist card, and Room Presence Radar widget.",
+        "zip_url": "https://github.com/mrtlcs/HomeSmart/releases/download/v2.3.0/homesmart.zip",
+    },
+    {
+        "tag_name": "v2.2.5",
+        "name": "v2.2.5 - Adaptive Dashboards & Layout History",
+        "published_at": "2026-11-27T06:50:00Z",
+        "body": "Adaptive device profiles (Phone, Tablet, Wall, TV), layout history snapshots, and regression test suite.",
+        "zip_url": "https://github.com/mrtlcs/HomeSmart/releases/download/v2.2.5/homesmart.zip",
+    },
+    {
         "tag_name": "v2.2.3",
         "name": "v2.2.3 - Fix Active Tab Highlight in Photo Layout",
         "published_at": "2026-11-25T06:50:00Z",
@@ -384,6 +402,90 @@ async def websocket_releases_list(
     })
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/intercom/subscribe"})
+@callback
+def websocket_intercom_subscribe(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Stream shared Home <-> Away intercom messages in real time."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    messages: list[dict[str, Any]] = domain_data.setdefault(_INTERCOM_LOG, [])
+
+    @callback
+    def send(items: list[dict[str, Any]]) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], {"messages": items}))
+
+    unsubscribe = async_dispatcher_connect(hass, SIGNAL_INTERCOM, send)
+    connection.subscriptions[msg["id"]] = unsubscribe
+    connection.send_result(msg["id"])
+    send(list(messages))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/intercom/post",
+        vol.Required("text"): str,
+        vol.Optional("card_id", default=""): str,
+        vol.Optional("targets", default=list): [str],
+        vol.Optional("notify_targets", default=list): [str],
+    }
+)
+@callback
+def websocket_intercom_post(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Record and broadcast a family intercom message to all connected panels."""
+    text = msg["text"].strip()[:300]
+    if not text:
+        connection.send_error(msg["id"], "empty_message", "Message text cannot be empty")
+        return
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    messages: list[dict[str, Any]] = domain_data.setdefault(_INTERCOM_LOG, [])
+    user = connection.user
+    entry: dict[str, Any] = {
+        "id": secrets.token_hex(6),
+        "card_id": str(msg.get("card_id", ""))[:80],
+        "sender": (user.name if user and user.name else "HomeSmart")[:60],
+        "sender_id": user.id if user else "",
+        "text": text,
+        "targets": [str(item)[:120] for item in msg.get("targets", [])][:20],
+        "notify_targets": [str(item)[:120] for item in msg.get("notify_targets", [])][:20],
+        "at": int(time.time() * 1000),
+    }
+    messages.insert(0, entry)
+    del messages[_MAX_INTERCOM_LOG:]
+    async_dispatcher_send(hass, SIGNAL_INTERCOM, list(messages))
+    connection.send_result(msg["id"], {"entry": entry, "messages": list(messages)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/intercom/clear",
+        vol.Optional("card_id", default=""): str,
+    }
+)
+@callback
+def websocket_intercom_clear(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clear shared intercom history (all or for a specific card)."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    card_id = str(msg.get("card_id", "")).strip()
+    if card_id:
+        messages = [m for m in domain_data.get(_INTERCOM_LOG, []) if m.get("card_id") != card_id]
+    else:
+        messages = []
+    domain_data[_INTERCOM_LOG] = messages
+    async_dispatcher_send(hass, SIGNAL_INTERCOM, list(messages))
+    connection.send_result(msg["id"], {"messages": list(messages)})
+
+
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
     """Register homesmart commands once per Home Assistant process."""
     domain_data = hass.data.setdefault(DOMAIN, {})
@@ -404,4 +506,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_notices_dismiss)
     websocket_api.async_register_command(hass, websocket_floorplan_upload)
     websocket_api.async_register_command(hass, websocket_releases_list)
+    websocket_api.async_register_command(hass, websocket_intercom_subscribe)
+    websocket_api.async_register_command(hass, websocket_intercom_post)
+    websocket_api.async_register_command(hass, websocket_intercom_clear)
     domain_data[_COMMANDS_REGISTERED] = True

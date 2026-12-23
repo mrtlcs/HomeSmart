@@ -13,7 +13,7 @@ export const pageScreen = (pageId: string) => `page:${pageId}`;
 
 export const roomKey = (roomId: string) => `room:${roomId}`;
 export const entityKey = (entityId: string) => `entity:${entityId}`;
-export const WIDGET_KEYS = ["widget:security", "widget:climate", "widget:media", "widget:today", "widget:weather", "widget:sun", "widget:energy", "widget:bins", "widget:plan", "widget:recent", "widget:insights"] as const;
+export const WIDGET_KEYS = ["widget:security", "widget:climate", "widget:media", "widget:today", "widget:weather", "widget:sun", "widget:energy", "widget:bins", "widget:plan", "widget:recent", "widget:insights", "widget:presence"] as const;
 export type WidgetKey = (typeof WIDGET_KEYS)[number];
 
 export const SECTION_PREFIX = "section:";
@@ -24,11 +24,22 @@ export const FOLDER_PREFIX = "folder:";
 export const isFolderKey = (key: string) => key.startsWith(FOLDER_PREFIX);
 export const VEHICLE_PREFIX = "vehicle:";
 export const isVehicleKey = (key: string) => key.startsWith(VEHICLE_PREFIX);
+export const INTERCOM_PREFIX = "intercom:";
+export const isIntercomKey = (key: string) => key.startsWith(INTERCOM_PREFIX);
+export const CHECKLIST_PREFIX = "checklist:";
+export const isChecklistKey = (key: string) => key.startsWith(CHECKLIST_PREFIX);
 
 /** Puts each separator back before the item that followed it in the saved order (or at the end). */
 export function withSections(keys: string[], layout: ScreenLayout): string[] {
   // Separators and list cards: items of the screen itself, placed by the saved order.
-  const sections = [...Object.keys(layout.sections ?? {}), ...Object.keys(layout.lists ?? {}), ...Object.keys(layout.folders ?? {}), ...Object.keys(layout.vehicles ?? {})];
+  const sections = [
+    ...Object.keys(layout.sections ?? {}),
+    ...Object.keys(layout.lists ?? {}),
+    ...Object.keys(layout.folders ?? {}),
+    ...Object.keys(layout.vehicles ?? {}),
+    ...Object.keys(layout.intercoms ?? {}),
+    ...Object.keys(layout.checklists ?? {}),
+  ];
   if (sections.length === 0) return keys;
   const result = [...keys];
   const shown = new Set(keys);

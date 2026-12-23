@@ -350,7 +350,7 @@ def default_config() -> homesmartConfig:
             "sparklines": False,
             "players": True,
         },
-        "widgets": {"weather": False, "sun": False, "energy": False, "bins": False, "plan": False, "recent": False},
+        "widgets": {"weather": False, "sun": False, "energy": False, "bins": False, "plan": False, "recent": False, "insights": False, "presence": False},
         "recent_media": [],
         "energy": {key: "" for key in ENERGY_FIELDS},
         "doorbell": {"enabled": False, "trigger": "", "camera": "", "seconds": 60},

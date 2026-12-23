@@ -666,6 +666,7 @@ function ExtraCardsPanel({ draft, hass, onUpsell, pro, t, update }: { draft: Hom
     </div>
     <BinsSettings bins={draft.bins ?? []} enabled={Boolean(widgets.bins)} hass={hass} onBins={(bins) => update({ bins })} onEnabled={(on) => { set({ bins: on }); if (on && (draft.bins ?? []).length === 0) update({ widgets: { ...widgets, bins: true }, bins: [{ entity: "", name: "", color: "black" }] }); }} onUpsell={onUpsell} pro={pro} t={t} />
     <Row description={t("aiInsightsDescription")} label={t("aiInsights")}><Switch checked={Boolean(widgets.insights)} label={t("aiInsights")} onChange={(insights) => set({ insights })} /></Row>
+    <Row description={t("presenceRadarDescription")} label={t("presenceRadarTitle")}><Switch checked={Boolean(widgets.presence)} label={t("presenceRadarTitle")} onChange={(presence) => set({ presence })} /></Row>
   </section>;
 }
 

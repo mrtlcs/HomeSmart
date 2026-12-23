@@ -10,11 +10,13 @@ import { EntityEditSheet } from "./EntityModal";
 import { RoomCardSheet } from "./CardLinks";
 import type { HomeAssistant } from "../types/home-assistant";
 import { foldedSections, setSectionFolded, useDevicePref } from "../devicePrefs";
-import { FOLDER_PREFIX, isFolderKey, isListKey, isVehicleKey, VEHICLE_PREFIX, isSectionKey, isSensorKey, LIST_PREFIX, SECTION_PREFIX, showItem, withSections } from "../layout";
+import { CHECKLIST_PREFIX, FOLDER_PREFIX, INTERCOM_PREFIX, isChecklistKey, isFolderKey, isIntercomKey, isListKey, isVehicleKey, VEHICLE_PREFIX, isSectionKey, isSensorKey, LIST_PREFIX, SECTION_PREFIX, showItem, withSections } from "../layout";
 import { FolderCard, FolderSheet } from "./Folder";
-import type { HomeSmartEntityList, HOMESMARTFolder, HOMESMARTVehicle } from "../types/config";
+import type { HomeSmartChecklistCard, HomeSmartEntityList, HomeSmartIntercomCard, HOMESMARTFolder, HOMESMARTVehicle } from "../types/config";
 import { EntityListCard, EntityListSheet } from "./EntityList";
 import { VehicleCard, VehicleSheet } from "./Vehicle";
+import { IntercomCard, IntercomSheet } from "./IntercomCard";
+import { SafetyChecklistCard, SafetyChecklistSheet } from "./SafetyChecklistCard";
 
 /** True inside a double-size tile, so cards can offer more controls there. */
 const WideTile = createContext(false);
@@ -137,7 +139,7 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
   const [editingEntity, setEditingEntity] = useState<string | null>(null);
   const [editingRoom, setEditingRoom] = useState<string | null>(null);
   const [editingList, setEditingList] = useState<string | null>(null);
-  useEffect(() => { if (!editing) { setSizing(null); setEditingEntity(null); setEditingRoom(null); setEditingList(null); } }, [editing]);
+  useEffect(() => { if (!editing) { setSizing(null); setEditingEntity(null); setEditingRoom(null); setEditingList(null); setEditingIntercom(null); setEditingChecklist(null); } }, [editing]);
   useEffect(() => { if (!editing) setEditingVehicle(null); }, [editing]);
   const titles = sections ? layout.sections ?? {} : {};
   const folded = useDevicePref(foldedSections);
@@ -152,6 +154,13 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
   const vehicles: Record<string, HOMESMARTVehicle> = sections && hass && plan.pro ? layout.vehicles ?? {} : {};
   const setVehicle = (key: string, vehicle: HOMESMARTVehicle) => onLayout({ ...layout, vehicles: { ...(layout.vehicles ?? {}), [key]: vehicle } });
   const [editingVehicle, setEditingVehicle] = useState<string | null>(null);
+  // Community Intercom & Safety Checklist cards (available to everyone).
+  const intercoms: Record<string, HomeSmartIntercomCard> = sections && hass ? layout.intercoms ?? {} : {};
+  const setIntercom = (key: string, card: HomeSmartIntercomCard) => onLayout({ ...layout, intercoms: { ...(layout.intercoms ?? {}), [key]: card } });
+  const [editingIntercom, setEditingIntercom] = useState<string | null>(null);
+  const checklists: Record<string, HomeSmartChecklistCard> = sections && hass ? layout.checklists ?? {} : {};
+  const setChecklist = (key: string, card: HomeSmartChecklistCard) => onLayout({ ...layout, checklists: { ...(layout.checklists ?? {}), [key]: card } });
+  const [editingChecklist, setEditingChecklist] = useState<string | null>(null);
   // A card with rules only leaves the screen outside Edit mode, where it can still be changed.
   const checksRules = !editing && Boolean(hass) && plan.pro;
   const rulesOf = (item: GridItem) => item.key.startsWith("entity:") ? customize?.lookup(item.key.slice("entity:".length))?.visible_when : undefined;
@@ -160,7 +169,7 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
   const listed = editing ? new Set<string>() : new Set(Object.values(lists).filter((list) => list.hide_cards).flatMap((list) => list.entities.map((id) => `entity:${id}`)));
   const ruled = checksRules ? allCards.filter((item) => conditionMet(rulesOf(item), hass!.states, new Date(now))) : allCards;
   const cards = listed.size > 0 ? ruled.filter((item) => !listed.has(item.key)) : ruled;
-  const keys = withSections(cards.map((item) => item.key), { ...layout, sections: titles, lists, folders, vehicles });
+  const keys = withSections(cards.map((item) => item.key), { ...layout, sections: titles, lists, folders, vehicles, intercoms, checklists });
   const setTitle = (key: string, title: string) => onLayout({ ...layout, sections: { ...titles, [key]: title.trim().slice(0, 60) || t("newSection") } });
   const items: GridItem[] = [...cards, ...Object.keys(titles).map((key): GridItem => ({
     key,
@@ -183,6 +192,16 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
     label: vehicles[key].name || t("vehicle"),
     removal: "remove",
     node: <VehicleCard editing={editing} hass={hass!} language={normalizeLanguage(hass?.locale?.language ?? hass?.language)} t={t} vehicle={vehicles[key]} />,
+  })), ...Object.keys(intercoms).map((key): GridItem => ({
+    key,
+    label: intercoms[key].title || t("intercomTitle"),
+    removal: "remove",
+    node: <IntercomCard card={intercoms[key]} cardKey={key} editing={editing} hass={hass!} language={normalizeLanguage(hass?.locale?.language ?? hass?.language)} onOpenConfig={() => setEditingIntercom(key)} t={t} />,
+  })), ...Object.keys(checklists).map((key): GridItem => ({
+    key,
+    label: checklists[key].title || t("checklistTitle"),
+    removal: "remove",
+    node: <SafetyChecklistCard card={checklists[key]} editing={editing} hass={hass!} onOpenConfig={() => setEditingChecklist(key)} t={t} />,
   }))];
   const shown = order ?? keys;
   const byKey = new Map(items.map((item) => [item.key, item]));
@@ -314,6 +333,28 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
     setEditingVehicle(key);
   };
 
+  const addIntercom = () => {
+    const key = `${INTERCOM_PREFIX}${Date.now().toString(36)}`;
+    onLayout({
+      ...layout,
+      intercoms: { ...(layout.intercoms ?? {}), [key]: { title: t("intercomTitle"), targets: [], tts_target: "auto" } },
+      wide: [...layout.wide, key],
+      order: [...keys, key, ...layout.hidden.filter((item) => !keys.includes(item))],
+    });
+    setEditingIntercom(key);
+  };
+
+  const addChecklist = () => {
+    const key = `${CHECKLIST_PREFIX}${Date.now().toString(36)}`;
+    onLayout({
+      ...layout,
+      checklists: { ...(layout.checklists ?? {}), [key]: { title: t("checklistTitle"), mode: "leave", categories: ["doors", "locks", "lights", "climate"], confirm_action: true } },
+      wide: [...layout.wide, key],
+      order: [...keys, key, ...layout.hidden.filter((item) => !keys.includes(item))],
+    });
+    setEditingChecklist(key);
+  };
+
   const addFolder = () => {
     if (!plan.pro) { plan.upsell("feature"); return; }
     const key = `${FOLDER_PREFIX}${Date.now().toString(36)}`;
@@ -337,6 +378,8 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
     if (tapped && isListKey(tappedKey)) setEditingList(tappedKey);
     if (tapped && isFolderKey(tappedKey)) setOpenFolder(tappedKey);
     if (tapped && isVehicleKey(tappedKey)) setEditingVehicle(tappedKey);
+    if (tapped && isIntercomKey(tappedKey)) setEditingIntercom(tappedKey);
+    if (tapped && isChecklistKey(tappedKey)) setEditingChecklist(tappedKey);
     if (moved && finalOrder) onLayout({ ...layout, order: [...finalOrder, ...layout.hidden.filter((key) => !finalOrder.includes(key))] });
   };
 
@@ -349,6 +392,14 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
       const { [item.key]: _removed, ...rest } = layout.vehicles ?? {};
       const without = (list?: string[]) => (list ?? []).filter((key) => key !== item.key);
       onLayout({ ...layout, vehicles: rest, order: without(layout.order), wide: without(layout.wide), tall: without(layout.tall), small: without(layout.small) });
+    } else if (isIntercomKey(item.key)) {
+      const { [item.key]: _removed, ...rest } = layout.intercoms ?? {};
+      const without = (list?: string[]) => (list ?? []).filter((key) => key !== item.key);
+      onLayout({ ...layout, intercoms: rest, order: without(layout.order), wide: without(layout.wide), tall: without(layout.tall), small: without(layout.small) });
+    } else if (isChecklistKey(item.key)) {
+      const { [item.key]: _removed, ...rest } = layout.checklists ?? {};
+      const without = (list?: string[]) => (list ?? []).filter((key) => key !== item.key);
+      onLayout({ ...layout, checklists: rest, order: without(layout.order), wide: without(layout.wide), tall: without(layout.tall), small: without(layout.small) });
     } else if (isListKey(item.key)) {
       const { [item.key]: _removed, ...rest } = layout.lists ?? {};
       const without = (list?: string[]) => (list ?? []).filter((key) => key !== item.key);
@@ -424,6 +475,8 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
     {editing && sections && allowFolders && hass && <button className="hd-add-tile hd-add-tile--list" onClick={addFolder} type="button"><span><HDIcon name="grid" size={22} /></span>{t("addFolder")}{!plan.pro && <HDIcon name="lock" size={12} />}</button>}
     {editing && sections && hass && <button className="hd-add-tile hd-add-tile--list" onClick={addList} type="button"><span><HDIcon name="list" size={22} /></span>{t("addList")}{!plan.pro && <HDIcon name="lock" size={12} />}</button>}
     {editing && sections && allowVehicles && hass && <button className="hd-add-tile hd-add-tile--list" onClick={addVehicle} type="button"><span><HDIcon name="car" size={22} /></span>{t("addVehicle")}{!plan.pro && <HDIcon name="lock" size={12} />}</button>}
+    {editing && sections && hass && <button className="hd-add-tile hd-add-tile--list" onClick={addIntercom} type="button"><span><HDIcon name="volume" size={22} /></span>{t("addIntercom")}</button>}
+    {editing && sections && hass && <button className="hd-add-tile hd-add-tile--list" onClick={addChecklist} type="button"><span><HDIcon name="shield" size={22} /></span>{t("addChecklist")}</button>}
     {editing && extraAddTiles}
   </>;
   const gridClass = `${className} hd-grid ${editing ? "hd-grid--editing" : ""}`;
@@ -457,6 +510,8 @@ export function EditableGrid({ addLabel, roomScreen, cameraGrid, className, edit
     {editingRoom && rootRef.current?.closest(".app-shell") && hass && createPortal(<RoomCardSheet hass={hass} linkable={layout.wide.includes(`room:${editingRoom}`)} onClose={() => setEditingRoom(null)} roomId={editingRoom} t={t} />, rootRef.current.closest(".app-shell")!)}
     {editingList && lists[editingList] && rootRef.current?.closest(".app-shell") && createPortal(<EntityListSheet list={lists[editingList]} onChange={(list) => setList(editingList, list)} onClose={() => setEditingList(null)} t={t} />, rootRef.current.closest(".app-shell")!)}
     {editingVehicle && vehicles[editingVehicle] && hass && rootRef.current?.closest(".app-shell") && createPortal(<VehicleSheet hass={hass} onChange={(vehicle) => setVehicle(editingVehicle, vehicle)} onClose={() => setEditingVehicle(null)} t={t} vehicle={vehicles[editingVehicle]} />, rootRef.current.closest(".app-shell")!)}
+    {editingIntercom && intercoms[editingIntercom] && hass && rootRef.current?.closest(".app-shell") && createPortal(<IntercomSheet card={intercoms[editingIntercom]} hass={hass} onChange={(card) => setIntercom(editingIntercom, card)} onClose={() => setEditingIntercom(null)} t={t} />, rootRef.current.closest(".app-shell")!)}
+    {editingChecklist && checklists[editingChecklist] && hass && rootRef.current?.closest(".app-shell") && createPortal(<SafetyChecklistSheet card={checklists[editingChecklist]} hass={hass} onChange={(card) => setChecklist(editingChecklist, card)} onClose={() => setEditingChecklist(null)} t={t} />, rootRef.current.closest(".app-shell")!)}
     {openFolder && folders[openFolder] && hass && rootRef.current?.closest(".app-shell") && createPortal(<FolderSheet editing={editing} folder={folders[openFolder]} hass={hass} onChange={(folder) => setFolder(openFolder, folder)} onClose={() => setOpenFolder(null)} t={t} />, rootRef.current.closest(".app-shell")!)}
     {editing && tray.length > 0 && <section className="hd-hidden-tray" aria-label={t("hiddenItems")}>
       <span className="eyebrow">{t("hiddenItems")}</span>

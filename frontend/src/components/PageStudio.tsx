@@ -186,6 +186,7 @@ const WIDGET_ICONS: Record<WidgetKey, IconName> = {
   "widget:plan": "plan",
   "widget:recent": "media",
   "widget:insights": "star",
+  "widget:presence": "people",
 };
 
 interface TemplateDef {

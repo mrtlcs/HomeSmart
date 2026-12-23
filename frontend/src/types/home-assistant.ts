@@ -91,10 +91,13 @@ export interface HomeAssistant {
       message: Record<string, unknown>,
     ): Promise<() => void>;
   };
+  /** Home Assistant registered services by domain (tts, notify, chime_tts, etc.). */
+  services?: Record<string, Record<string, { name?: string; description?: string; fields?: Record<string, unknown> }>>;
   callService(
     domain: string,
     service: string,
     data?: Record<string, unknown>,
+    target?: Record<string, unknown>,
   ): Promise<unknown>;
 }
 

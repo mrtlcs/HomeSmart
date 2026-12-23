@@ -18,6 +18,9 @@ import { ROOM_POPUP_CSS } from "./components/RoomPopup";
 import { ENERGY_FLOW_CSS } from "./components/EnergyFlowCard";
 import { VACUUM_STUDIO_CSS } from "./components/DreameVacuum";
 import { PAGE_STUDIO_CSS } from "./components/PageStudio";
+import { INTERCOM_CSS } from "./components/IntercomCard";
+import { CHECKLIST_CSS } from "./components/SafetyChecklistCard";
+import { PRESENCE_CSS } from "./components/PresenceCard";
 import { themeV2 } from "./theme-v2";
 import type { HomeAssistant, HomeSmartPanelInfo } from "./types/home-assistant";
 import { hideSidebar, hideSidebarPreferred, restoreSidebar } from "./sidebar";
@@ -76,7 +79,7 @@ class HomeSmartPanel extends HTMLElement {
     installFonts();
     const shadow = this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = adaptiveStyles + scaleFonts(`@layer legacy{${styles}}${theme}${themeEditing}${themeExtras}${themePlan}${themeLayouts}${themeKids}${themePhoto}${CIRCADIAN_OVERLAY_CSS}${ROOM_POPUP_CSS}${ENERGY_FLOW_CSS}${VACUUM_STUDIO_CSS}${PAGE_STUDIO_CSS}${themeV2}`);
+    style.textContent = adaptiveStyles + scaleFonts(`@layer legacy{${styles}}${theme}${themeEditing}${themeExtras}${themePlan}${themeLayouts}${themeKids}${themePhoto}${CIRCADIAN_OVERLAY_CSS}${ROOM_POPUP_CSS}${ENERGY_FLOW_CSS}${VACUUM_STUDIO_CSS}${PAGE_STUDIO_CSS}${INTERCOM_CSS}${CHECKLIST_CSS}${PRESENCE_CSS}${themeV2}`);
     const mount = document.createElement("div");
     shadow.append(style, mount);
     this.mount = mount;

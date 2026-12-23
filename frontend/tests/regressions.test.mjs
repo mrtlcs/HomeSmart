@@ -14,6 +14,9 @@ const { computeHomeInsights } = await server.ssrLoadModule("/src/components/AIIn
 const { isQuietHour, resolveScreenProfile, screenOptions } = await server.ssrLoadModule("/src/screenProfiles.ts");
 const { nextDirectionalItem } = await server.ssrLoadModule("/src/dashboardNavigation.ts");
 const { captureLayout, layoutChanged } = await server.ssrLoadModule("/src/layoutHistory.ts");
+const { discoverMediaTargets, discoverNotifyTargets, discoverTtsEngines, resolveAwayNotifyTargets } = await server.ssrLoadModule("/src/components/IntercomCard.tsx");
+const { evaluateSafetyChecklist } = await server.ssrLoadModule("/src/components/SafetyChecklistCard.tsx");
+const { computeRoomPresence } = await server.ssrLoadModule("/src/components/PresenceCard.tsx");
 
 
 const { nextConfirmation, commandResult } = await server.ssrLoadModule("/src/adaptiveActions.ts");
@@ -168,4 +171,92 @@ test("an offline, unknown or missing security sensor never counts as checked", (
   }
   assert.deepEqual(securityOverview([door, light], { [door.entity_id]: state(door, "off") }),
     { alerts: [], incomplete: false });
+});
+
+test("intercom dynamically discovers all speakers, TVs, TTS engines, and away phones without hardcoding", () => {
+  const hass = {
+    states: {
+      "media_player.google_mini_living": { state: "idle", attributes: { friendly_name: "Google Mini" } },
+      "media_player.samsung_tv": { state: "playing", attributes: { friendly_name: "Samsung TV", device_class: "tv" } },
+      "assist_satellite.hallway": { state: "idle", attributes: { friendly_name: "Hallway Voice" } },
+      "tts.google_translate_vi_com_vn": { state: "unknown", attributes: { friendly_name: "Google Translate VI" } },
+      "tts.wyoming_vietnamese": { state: "unknown", attributes: { friendly_name: "Wyoming Vietnamese" } },
+      "person.alex": { state: "not_home", attributes: { friendly_name: "Alex" } },
+      "person.sam": { state: "home", attributes: { friendly_name: "Sam" } },
+    },
+    services: {
+      tts: { speak: {}, google_ai_say: { name: "Google AI TTS" } },
+      chime_tts: { say: {} },
+      notify: { mobile_app_alex_phone: { name: "Alex Phone" }, mobile_app_sam_phone: { name: "Sam Phone" }, samsung_tv: { name: "Samsung TV Banner" } },
+    },
+  };
+  const targets = discoverMediaTargets(hass);
+  assert.equal(targets.length, 3);
+  assert.equal(targets.find((x) => x.id === "media_player.samsung_tv").kind, "tv");
+  assert.equal(targets.find((x) => x.id === "assist_satellite.hallway").kind, "satellite");
+
+  const engines = discoverTtsEngines(hass);
+  assert.ok(engines.some((e) => e.value === "tts.google_translate_vi_com_vn"));
+  assert.ok(engines.some((e) => e.value === "tts.wyoming_vietnamese"));
+  assert.ok(engines.some((e) => e.value === "service:chime_tts.say"));
+  assert.ok(engines.some((e) => e.value === "service:tts.google_ai_say"));
+
+  const notifies = discoverNotifyTargets(hass);
+  assert.deepEqual(resolveAwayNotifyTargets(hass, notifies), ["notify.mobile_app_alex_phone"]);
+});
+
+test("safety checklist reports open doors, unlocked locks, lights, and respects exclusions", () => {
+  const rooms = [{
+    id: "living",
+    name: "Living",
+    entities: [
+      { entity_id: "binary_sensor.front_door", domain: "binary_sensor", name: "Front Door", device_class: "door" },
+      { entity_id: "lock.main", domain: "lock", name: "Main Lock" },
+      { entity_id: "light.ceiling", domain: "light", name: "Ceiling Light" },
+      { entity_id: "light.night_lamp", domain: "light", name: "Night Lamp" },
+      { entity_id: "switch.iron", domain: "switch", name: "Iron" },
+    ],
+  }];
+  const hass = {
+    states: {
+      "binary_sensor.front_door": { state: "on", attributes: { device_class: "door" } },
+      "lock.main": { state: "unlocked", attributes: {} },
+      "light.ceiling": { state: "on", attributes: {} },
+      "light.night_lamp": { state: "on", attributes: {} },
+      "switch.iron": { state: "on", attributes: {} },
+    },
+  };
+  const res = evaluateSafetyChecklist(hass, rooms, {
+    title: "Leave",
+    categories: ["doors", "locks", "lights", "switches"],
+    tracked_switches: ["switch.iron"],
+    excluded: ["light.night_lamp"],
+  });
+  assert.equal(res.allSafe, false);
+  assert.deepEqual(res.issues.map((i) => i.entityId).sort(), [
+    "binary_sensor.front_door",
+    "light.ceiling",
+    "lock.main",
+    "switch.iron",
+  ]);
+});
+
+test("room presence radar prioritizes occupied rooms and tracks people home", () => {
+  const rooms = [
+    { id: "bed", name: "Bedroom", entities: [{ entity_id: "binary_sensor.bed_motion", domain: "binary_sensor", name: "Bed Motion", device_class: "motion" }] },
+    { id: "office", name: "Office", entities: [{ entity_id: "binary_sensor.fp2_presence", domain: "binary_sensor", name: "FP2 Presence", device_class: "occupancy" }] },
+  ];
+  const hass = {
+    states: {
+      "person.alex": { state: "home", attributes: { friendly_name: "Alex" } },
+      "person.sam": { state: "not_home", attributes: { friendly_name: "Sam" } },
+      "binary_sensor.bed_motion": { state: "off", attributes: { device_class: "motion" }, last_changed: "2026-12-23T01:00:00Z" },
+      "binary_sensor.fp2_presence": { state: "on", attributes: { device_class: "occupancy" }, last_changed: "2026-12-23T02:00:00Z" },
+    },
+  };
+  const res = computeRoomPresence(hass, rooms);
+  assert.equal(res.occupiedCount, 1);
+  assert.equal(res.rooms[0].room.id, "office");
+  assert.equal(res.rooms[0].occupied, true);
+  assert.equal(res.people[0].home, true);
 });
